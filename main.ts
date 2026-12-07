@@ -10,6 +10,11 @@
 // tables on (corner permutation, slice permutation) and (edge permutation,
 // slice permutation). The search is iterative deepening on phase-1 depth,
 // keeps the shortest solution found, and stops on a fixed node budget.
+// Each cube is searched on six routes — the three two-phase axes (UD, RL,
+// FB, reached by rotating the cube in space) x the cube itself and its
+// inverse (whose solution, inverted, solves the cube) — and the shortest
+// solution wins. A single axis already finds its optimal two-phase length
+// at these budgets, so the extra axes are what buy shorter solutions.
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -340,21 +345,24 @@ function solveCube(start, nodes = NODES_PER_CUBE, first = false) {
   let bestLen = MAX_LENGTH + 1;
   let spent = 0;
   let stop = false;
-
-  const dist1 = (flip, twist, slice) =>
-    Math.max(T.sliceFlip[flip * N_SLICE + slice], T.sliceTwist[twist * N_SLICE + slice]);
-  const dist2 = (cp, ep, sp) =>
-    Math.max(T.cpSlice[cp * N_SPERM + sp], T.epSlice[ep * N_SPERM + sp]);
+  // Hoisted table references (hot loop).
+  const sliceFlip = T.sliceFlip, sliceTwist = T.sliceTwist;
+  const cpSlice = T.cpSlice, epSlice = T.epSlice;
+  const flipMove = T.flipMove, twistMove = T.twistMove, sliceMove = T.sliceMove;
+  const cpermMove2 = T.cpermMove2, eperm8Move2 = T.eperm8Move2, spermMove2 = T.spermMove2;
 
   function phase2(depth, togo, cp, ep, sp, last) {
     if (++spent > nodes) { stop = true; return false; }
-    if (togo === 0) return dist2(cp, ep, sp) === 0;
-    if (dist2(cp, ep, sp) > togo) return false;
+    const a2 = cpSlice[cp * 24 + sp], b2 = epSlice[ep * 24 + sp];
+    const d2 = a2 > b2 ? a2 : b2;
+    if (togo === 0) return d2 === 0;
+    if (d2 > togo) return false;
     const nxt = NEXT2[last];
+    const cp10 = cp * 10, ep10 = ep * 10, sp10 = sp * 10;
     for (let k = 0; k < nxt.length; k++) {
       const mi = nxt[k];
       path[depth] = MOVES2[mi];
-      if (phase2(depth + 1, togo - 1, T.cpermMove2[cp * 10 + mi], T.eperm8Move2[ep * 10 + mi], T.spermMove2[sp * 10 + mi], (MOVES2[mi] / 3) | 0)) return true;
+      if (phase2(depth + 1, togo - 1, cpermMove2[cp10 + mi], eperm8Move2[ep10 + mi], spermMove2[sp10 + mi], (MOVES2[mi] / 3) | 0)) return true;
       if (stop) return false;
     }
     return false;
@@ -367,7 +375,8 @@ function solveCube(start, nodes = NODES_PER_CUBE, first = false) {
     for (let i = 0; i < d1; i++) applyMove(c, path[i]);
     const cp = getCornerPerm(c), ep = getEdgePerm8(c), sp = getSlicePerm(c);
     const last = d1 === 0 ? 6 : (path[d1 - 1] / 3) | 0;
-    const d2min = dist2(cp, ep, sp);
+    const a2 = cpSlice[cp * 24 + sp], b2 = epSlice[ep * 24 + sp];
+    const d2min = a2 > b2 ? a2 : b2;
     for (let d2 = d2min; d1 + d2 < bestLen; d2++) {
       if (phase2(d1, d2, cp, ep, sp, last)) {
         best = Array.from(path.subarray(0, d1 + d2));
@@ -381,16 +390,19 @@ function solveCube(start, nodes = NODES_PER_CUBE, first = false) {
 
   function phase1(depth, togo, flip, twist, slice, last) {
     if (++spent > nodes) { stop = true; return; }
+    const a1 = sliceFlip[flip * 495 + slice], b1 = sliceTwist[twist * 495 + slice];
+    const d1 = a1 > b1 ? a1 : b1;
     if (togo === 0) {
-      if (dist1(flip, twist, slice) === 0 && (depth === 0 || !IN_MOVES2[path[depth - 1]])) startPhase2(depth);
+      if (d1 === 0 && (depth === 0 || !IN_MOVES2[path[depth - 1]])) startPhase2(depth);
       return;
     }
-    if (dist1(flip, twist, slice) > togo) return;
+    if (d1 > togo) return;
     const nxt = NEXT1[last];
+    const f18 = flip * 18, t18 = twist * 18, s18 = slice * 18;
     for (let k = 0; k < nxt.length; k++) {
       const m = nxt[k];
       path[depth] = m;
-      phase1(depth + 1, togo - 1, T.flipMove[flip * 18 + m], T.twistMove[twist * 18 + m], T.sliceMove[slice * 18 + m], (m / 3) | 0);
+      phase1(depth + 1, togo - 1, flipMove[f18 + m], twistMove[t18 + m], sliceMove[s18 + m], (m / 3) | 0);
       if (stop) return;
     }
   }
@@ -400,6 +412,68 @@ function solveCube(start, nodes = NODES_PER_CUBE, first = false) {
 }
 
 // ---------- driver ----------
+// Six search routes per cube, keep the shortest solution: the three
+// two-phase axes (UD, RL, FB) x direct / inverse cube. The axis is changed
+// by rotating the cube in space: AXES[a] holds the facelet permutation P
+// (rotated string s'[j] = s[P[j]]), the colour relabelling that makes the
+// rotated string a valid facelet string, and rho, the map from a rotated
+// face back to the original face a move on it turns. Rotations were derived
+// from 3D geometry and verified (permutations, round-trips, mapped
+// solutions replay to solved). Budgets are fixed node counts, never the
+// clock, so two executions write identical bytes. The UD routes run the
+// budgets the single-axis search saturates at; the other axes run smaller
+// budgets (their solutions still win often enough to pay for it).
+const AXES = [
+  { name: 'UD', P: null, rho: [0, 1, 2, 3, 4, 5], relabel: [0, 1, 2, 3, 4, 5] },
+  {
+    name: 'RL', P: [11, 14, 17, 10, 13, 16, 9, 12, 15, 29, 32, 35, 28, 31, 34, 27, 30, 33, 20, 23, 26, 19, 22, 25, 18, 21, 24, 38, 41, 44, 37, 40, 43, 36, 39, 42, 2, 5, 8, 1, 4, 7, 0, 3, 6, 51, 48, 45, 52, 49, 46, 53, 50, 47],
+    rho: [1, 3, 2, 4, 0, 5], relabel: [4, 0, 2, 1, 3, 5],
+  },
+  {
+    name: 'FB', P: [53, 52, 51, 50, 49, 48, 47, 46, 45, 11, 14, 17, 10, 13, 16, 9, 12, 15, 0, 1, 2, 3, 4, 5, 6, 7, 8, 18, 19, 20, 21, 22, 23, 24, 25, 26, 42, 39, 36, 43, 40, 37, 44, 41, 38, 35, 34, 33, 32, 31, 30, 29, 28, 27],
+    rho: [5, 1, 0, 2, 4, 3], relabel: [2, 1, 3, 5, 4, 0],
+  },
+];
+// [axis index, direct/inverse, node budget] per route.
+const ROUTES = [
+  { a: 0, d: 'direct', n: 20000000 },
+  { a: 0, d: 'inverse', n: 10000000 },
+  { a: 1, d: 'direct', n: 7000000 },
+  { a: 1, d: 'inverse', n: 7000000 },
+  { a: 2, d: 'direct', n: 7000000 },
+  { a: 2, d: 'inverse', n: 7000000 },
+];
+function rotateFacelets(s, ax) {
+  if (!ax.P) return s;
+  let out = '';
+  for (let j = 0; j < 54; j++) out += FACES[ax.relabel[FACES.indexOf(s[ax.P[j]])]];
+  return out;
+}
+function mapMovesBack(moves, rho) {
+  return moves.map((m) => rho[(m / 3) | 0] * 3 + (m % 3));
+}
+/** Shortest solution of `cube` over all six routes (or null). */
+function solveAllRoutes(cube, facelets) {
+  let best = null;
+  for (const r of ROUTES) {
+    const ax = AXES[r.a];
+    const rot = fromFacelets(rotateFacelets(facelets, ax));
+    if (!rot) continue;
+    let sol = null;
+    if (r.d === 'direct') {
+      sol = solveCube(rot, r.n);
+    } else {
+      const via = solveCube(invertCube(rot), r.n);
+      sol = via === null ? null : invertMoves(via);
+    }
+    if (sol !== null) {
+      const back = mapMovesBack(sol, ax.rho);
+      if (best === null || back.length < best.length) best = back;
+    }
+  }
+  return best;
+}
+
 // Input/output roots: argv[2]/argv[3], else MAKEFUN_INPUT_DIR /
 // MAKEFUN_OUTPUT_DIR, else /input and /output. Runs only when this file is
 // the program (not when imported by a test harness).
@@ -411,15 +485,15 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
 
   initTables();
   for (const id of readdirSync(I).sort()) {
-    const cube = fromFacelets(readFileSync(join(I, id, 'cube.txt'), 'utf8').trim());
+    const facelets = readFileSync(join(I, id, 'cube.txt'), 'utf8').trim();
+    const cube = fromFacelets(facelets);
     if (cube === null) throw new Error(`${id}/cube.txt names no cube`);
-    // Two search routes, take the shorter solution: the cube itself, and
-    // its inverse (whose solution, inverted, solves the cube). The two
-    // trajectories find different solutions; the inverse route often wins.
-    let moves = solveCube(cube);
-    const viaInv = solveCube(invertCube(cube));
-    if (viaInv !== null && (moves === null || viaInv.length < moves.length)) moves = invertMoves(viaInv);
+    let moves = solveAllRoutes(cube, facelets);
     if (moves === null) moves = solveCube(cube, 2000000, true) ?? [];
+    // Safety: never write a solution that does not solve the cube.
+    const check = { cp: cube.cp.slice(), co: cube.co.slice(), ep: cube.ep.slice(), eo: cube.eo.slice() };
+    for (const m of moves) applyMove(check, m);
+    if (!isSolved(check)) moves = solveCube(cube, 2000000, true) ?? [];
     mkdirSync(join(O, id), { recursive: true });
     writeFileSync(join(O, id, 'solution.txt'), moves.map(moveName).join(' ') + '\n');
   }

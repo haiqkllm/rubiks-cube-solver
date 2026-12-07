@@ -18,11 +18,14 @@ A from-scratch implementation of Herbert Kociemba's two-phase algorithm
 - The search is iterative deepening on the phase-1 depth, keeps the shortest
   solution found, and is bounded by a **fixed node count per cube** — never
   the wall clock — so two executions write byte-identical output.
-- Each cube is solved **twice**: once directly, and once via its inverse
-  cube (whose solution, inverted, solves the cube). The two trajectories
-  find different solutions; the shorter one is kept. The inverse route
-  regularly saves a move or more (on the practice set it turned a 20-move
-  answer into a 16-move one).
+- Each cube is searched on **six routes**: the three two-phase axes (UD, RL,
+  FB — reached by rotating the cube in space, which changes which faces
+  count as up/down for orientation) times the cube itself and its inverse
+  (whose solution, inverted, solves the cube). The shortest solution wins.
+  One axis on its own already finds its optimal two-phase length at these
+  budgets, so the extra axes are what buy shorter solutions: on the practice
+  set the FB axis wins three cubes and on fresh sets the RL axis wins up to
+  three, including a 15-move solution on one cube.
 
 No network, no installs, no clock, no randomness. Node builtins only.
 Pruning tables are generated at startup (about 1–2 s) rather than shipped,
@@ -43,11 +46,11 @@ defaulting to `/input` and `/output`. Each instance `<id>` reads
 
 | | score | mean moves | time (10 cubes) |
 |---|---|---|---|
-| This solver | **702,992** | 19.1 | ~19.5 s |
+| This solver | **711,462** | 18.9 | ~25 s |
 | House baseline (two-phase 1.0.0) | 585,405 | 21.7 | ~1.8 s |
 
-Two independently drawn extra sets scored 710,963 and 717,234 (all 10
-solved each), against baselines of 603,486 and 597,017 — so the margin
+Two independently drawn extra sets scored 750,293 and 758,227 (all 10
+solved each), against baselines of 579,137 and 581,792 — so the margin
 holds on unseen scrambles, not just the practice set. Two runs of the
 practice set reproduce byte for byte (the kit's `grade-local` L1 regrade
 agrees).
